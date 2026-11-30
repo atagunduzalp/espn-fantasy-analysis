@@ -7,27 +7,19 @@ Usage: python compare_yesterday.py "Team Name" [YYYY-MM-DD]
 """
 import datetime
 import os
-import re
 import sys
-import unicodedata
 
 import pandas as pd
 
 from opponent_factors import NBA_TO_ESPN, US_EASTERN, load_game_logs, nba_day
 from predict_tonight import DATA_DIR, prediction_path
 from projections import team_totals
+from utils import normalize_name
 
 COMPARISONS_DIR = os.path.join(DATA_DIR, "comparisons")
 
 STATS = ["MIN", "PTS", "REB", "AST", "STL", "BLK", "TO", "3PM", "3PA", "FGM", "FGA", "FTM", "FTA"]
 SHOW = ["MIN", "PTS", "REB", "AST", "STL", "BLK", "TO", "3PM"]
-
-
-def normalize_name(name):
-    """'Nikola Jokić' / 'Nikola Jokic' -> 'nikola jokic'; drops punctuation and Jr./II-style suffixes."""
-    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
-    words = re.sub(r"[^a-z ]", "", ascii_name.lower()).split()
-    return " ".join(w for w in words if w not in {"jr", "sr", "ii", "iii", "iv"})
 
 
 def compare(predictions, game_logs, date):

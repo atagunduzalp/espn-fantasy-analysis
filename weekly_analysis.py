@@ -7,7 +7,10 @@ import datetime
 import streamlit as st
 import pytz
 from config import get_season
-from waiver_analysis import recommend_players, get_player_snapshot
+from waiver_analysis import (REFERENCE_MIN_MINUTES, category_reference, get_player_snapshot,
+                             recommend_players, recommend_tonight)
+from opponent_factors import US_EASTERN, load_game_logs, nba_day
+from predict_tonight import data_header, tonight_context
 from utils import percentage_calculation
 
 nine_cat_stats = ['PTS', 'BLK', 'STL', 'AST', 'REB', 'TO', '3PM', 'FGM', 'FGA', 'FTM', 'FTA']
@@ -15,13 +18,14 @@ three_point_percentage_league = ['PTS', 'BLK', 'STL', 'AST', 'REB', 'TO', '3PM',
 
 
 def get_teams_in_league(league_id):
+    """Team names in the league and this week's {team: opponent} matchups."""
     league = get_league_info(league_id)
     # Store league_id in session state for later use
     st.session_state['league_id'] = league_id
     team_list = []
     for team in league.teams:
         team_list.append(team.team_name)
-    return team_list
+    return team_list, current_opponents(league)
 
 
 def is_within_week(date_dict, param_date):
@@ -59,9 +63,60 @@ def is_within_week(date_dict, param_date):
     return count
 
 
+def shared_league_id_input():
+    """League ID text box prefilled with the league entered on any page (session state).
+
+    A new ID entered here becomes the shared league and clears the Weekly Analysis
+    selections made for the old one. Returns the ID as int, or None if empty / invalid.
+    """
+    current = st.session_state.get("league_id", "")
+    entered = st.text_input("League ID", value=str(current or ""), placeholder="ex: 123456789").strip()
+    if not entered:
+        return None
+    try:
+        league_id = int(entered)
+    except ValueError:
+        st.error("Lütfen geçerli bir sayı girin.")
+        return None
+    if league_id != current:
+        st.session_state.league_id = league_id
+        st.session_state.league_id_submitted = False
+        st.session_state.teams_submitted = False
+    return league_id
+
+
+def current_opponents(league):
+    """{team name: opponent team name} for this week's matchups (teams on a bye are left out)."""
+    opponents = {}
+    for matchup in league.scoreboard():
+        home, away = matchup.home_team, matchup.away_team
+        if hasattr(home, "team_name") and hasattr(away, "team_name"):
+            opponents[home.team_name], opponents[away.team_name] = away.team_name, home.team_name
+    return opponents
+
+
+def default_index(options, value):
+    """Index of value in options for a selectbox default, 0 when absent."""
+    return options.index(value) if value in options else 0
+
+
 # @st.cache_data(show_spinner=False)
 def get_league_info(league_id):
     return League(league_id=league_id, year=get_season(), debug=False)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_tonight_context(league_id, nba_date):
+    """predict_tonight.tonight_context, cached per league and NBA day for an hour
+    (it scans every roster and loads the NBA game logs)."""
+    return tonight_context(get_league_info(league_id))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_category_reference(nba_date):
+    """waiver_analysis.category_reference from the NBA game logs, cached per NBA day."""
+    logs, _ = load_game_logs()
+    return category_reference(logs)
 
 
 def get_teams_stats(team_name, date, league, stats_type):
@@ -233,8 +288,11 @@ def color_table(df_1, df_2):
             st.session_state.show_waiver_recs = True
             
         if st.session_state.show_waiver_recs:
+            mode = st.radio("Pickups for:", ["This week", "Tonight"], horizontal=True, key="waiver_mode")
+            primary = st.multiselect("Primary categories (the others count half):", close_cats,
+                                     default=close_cats, key="waiver_primary")
             with st.spinner("Scouting Free Agents..."):
-                # We need the league object. It's not passed here directly, 
+                # We need the league object. It's not passed here directly,
                 # but we can get it from session state or re-fetch if needed.
                 # Assuming 'league' is available or we can pass it.
                 # Looking at the code, 'league' is passed to 'get_teams_stats' but not 'color_table'.
@@ -242,10 +300,24 @@ def color_table(df_1, df_2):
 
                 if 'league_id' in st.session_state:
                     league = get_league_info(st.session_state['league_id'])
-                    
+
                     # Fetch recommendations (full sorted list; paginated below)
-                    recs = recommend_players(league, close_cats)
-                    
+                    today_nba = nba_day(datetime.datetime.now(US_EASTERN))
+                    reference = get_category_reference(today_nba)
+                    if mode == "Tonight":
+                        ctx = get_tonight_context(st.session_state['league_id'], today_nba)
+                        recs = recommend_tonight(league, close_cats, ctx, reference, primary=primary)
+                        st.caption(f"Free agents with a game on {ctx['tonight']} ({data_header(ctx)}). "
+                                   "Category = tonight's projection (opponent + OUT teammates); "
+                                   "med / range = median and middle half of his games this season. "
+                                   "Score = sum of category z-scores on the average of projection and median. "
+                                   "Unsure teammates (DAY_TO_DAY) are not in the projection.")
+                    else:
+                        recs = recommend_players(league, close_cats, reference, primary=primary)
+                    st.caption(f"Score = sum of z-scores vs NBA players averaging {REFERENCE_MIN_MINUTES}+ minutes: "
+                               "standing out in a scarce category (e.g. BLK) counts more. "
+                               "FG% / FT% are weighted by attempts; non-primary categories count half.")
+
                     if not recs.empty:
                         # Initialize pagination state
                         if 'waiver_limit' not in st.session_state:
@@ -260,6 +332,8 @@ def color_table(df_1, df_2):
                             if st.button("Load More Players"):
                                 st.session_state.waiver_limit += 10
                                 st.rerun()
+                    elif mode == "Tonight":
+                        st.warning("No free agents with a game tonight.")
                     else:
                         st.warning("No free agents with last-15-day stats found.")
                 else:

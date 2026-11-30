@@ -17,7 +17,8 @@ import pytz
 
 from config import get_season
 from opponent_factors import CATEGORIES, get_factor
-from utils import percentage_calculation
+from teammate_injuries import MAX_MINUTES
+from utils import normalize_name, percentage_calculation
 
 # Minutes are projected from the baseline only; opponent factors apply to CATEGORIES
 BASELINE_STATS = ["MIN"] + CATEGORIES
@@ -110,10 +111,25 @@ def game_date_us(game_datetime):
     return game_datetime
 
 
-def project_player_games(player, factors, start_date, end_date, season=None):
+def apply_adjustment(projection, multipliers):
+    """Multiply projected stats (e.g. teammate-injury multipliers) and refresh percentages.
+
+    Projected minutes are capped at MAX_MINUTES, scaling counting stats down with them.
+    """
+    adjusted = {stat: value * multipliers.get(stat, 1.0) for stat, value in projection.items()}
+    if adjusted.get("MIN", 0) > MAX_MINUTES:
+        scale = MAX_MINUTES / adjusted["MIN"]
+        adjusted = {stat: value * scale for stat, value in adjusted.items()}
+    percentage_calculation(adjusted)
+    return adjusted
+
+
+def project_player_games(player, factors, start_date, end_date, season=None, adjustments=None):
     """Projections for each of the player's games with start_date <= US date <= end_date.
 
-    Returns a list of dicts: DATE, OPPONENT, plus one key per projected stat.
+    adjustments: optional {normalized name: {stat: multiplier}} (teammate injuries).
+    Returns a list of dicts: DATE, OPPONENT, one key per projected stat, plus
+    BASE_<CAT> (baseline before opponent/injury) and OPPF_<CAT> (opponent factor).
     Empty when the player has no ESPN averages.
     """
     baseline = blended_baseline(player, season)
@@ -121,23 +137,26 @@ def project_player_games(player, factors, start_date, end_date, season=None):
         return []
 
     position = position_group(getattr(player, "position", ""))
+    multipliers = (adjustments or {}).get(normalize_name(getattr(player, "name", "")), {})
     games = []
     for game in (getattr(player, "schedule", None) or {}).values():
         date = game_date_us(game["date"])
         if not start_date <= date <= end_date:
             continue
         opponent = nba_team(game["team"])
-        games.append({"DATE": date, "OPPONENT": opponent,
-                      **project_game(baseline, position, opponent, factors)})
+        projection = project_game(baseline, position, opponent, factors)
+        games.append({"DATE": date, "OPPONENT": opponent, **apply_adjustment(projection, multipliers),
+                      **{f"BASE_{cat}": baseline.get(cat, 0) for cat in CATEGORIES},
+                      **{f"OPPF_{cat}": get_factor(factors, opponent, position, cat) for cat in CATEGORIES}})
 
     return sorted(games, key=lambda g: g["DATE"])
 
 
-def project_roster(roster, factors, start_date, end_date, season=None):
+def project_roster(roster, factors, start_date, end_date, season=None, adjustments=None):
     """One row per (player, game) for a roster: PLAYER, POS, STATUS, DATE, OPPONENT, stats."""
     rows = []
     for player in roster:
-        for game in project_player_games(player, factors, start_date, end_date, season):
+        for game in project_player_games(player, factors, start_date, end_date, season, adjustments):
             rows.append({"PLAYER": player.name, "POS": position_group(player.position),
                          "STATUS": player.injuryStatus, **game})
     return pd.DataFrame(rows)

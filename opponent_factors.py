@@ -23,6 +23,22 @@ NBA_TO_ESPN = {
 CATEGORIES = list(NBA_TO_ESPN.values())
 POSITIONS = ["G", "F", "C"]
 
+# NBA stats positions as a mix of G/F/C. Hybrids lean to the bigger position:
+# G-F / F-G are mostly forwards, F-C / C-F mostly centers.
+POSITION_MIX = {
+    "G": {"G": 1.0},
+    "G-F": {"F": 2 / 3, "G": 1 / 3}, "F-G": {"F": 2 / 3, "G": 1 / 3},
+    "F": {"F": 1.0},
+    "F-C": {"C": 2 / 3, "F": 1 / 3}, "C-F": {"C": 2 / 3, "F": 1 / 3},
+    "C": {"C": 1.0},
+}
+
+
+def primary_position(nba_position):
+    """'F-C' -> 'C', 'G-F' -> 'F', 'G' -> 'G'; '' when unknown."""
+    mix = POSITION_MIX.get(nba_position)
+    return max(mix, key=mix.get) if mix else ""
+
 # Number of opponent games at which a raw factor counts half. Higher = more cautious.
 SHRINK_GAMES = 10
 # Low-count stats are noisier, so they are shrunk harder in projections.
@@ -56,7 +72,7 @@ def _cached_at(path):
 
 
 def _fetch_game_logs(season):
-    """Download this season's player game logs with a coarse G/F/C position column."""
+    """Download this season's player game logs with the NBA POSITION column (e.g. 'F-C')."""
     from nba_api.stats.endpoints import leaguegamelog, playerindex
 
     logs = leaguegamelog.LeagueGameLog(
@@ -65,9 +81,12 @@ def _fetch_game_logs(season):
     players = playerindex.PlayerIndex(season=season, timeout=60).get_data_frames()[0]
 
     positions = players[["PERSON_ID", "POSITION"]].rename(columns={"PERSON_ID": "PLAYER_ID"})
-    logs = logs.merge(positions, on="PLAYER_ID", how="left")
-    logs["POS"] = logs["POSITION"].fillna("").str[:1]
-    return logs
+    return logs.merge(positions, on="PLAYER_ID", how="left")
+
+
+def _with_primary_position(logs):
+    """Add POS (G/F/C) from POSITION; computed on load so cached files follow the current rule."""
+    return logs.assign(POS=logs["POSITION"].fillna("").map(primary_position))
 
 
 def load_game_logs(season=None):
@@ -82,18 +101,18 @@ def load_game_logs(season=None):
     now = datetime.datetime.now(US_EASTERN)
 
     if os.path.exists(path) and nba_day(_cached_at(path)) == nba_day(now):
-        return pd.read_parquet(path), _cached_at(path)
+        return _with_primary_position(pd.read_parquet(path)), _cached_at(path)
 
     try:
         logs = _fetch_game_logs(season)
     except Exception:
         if os.path.exists(path):
-            return pd.read_parquet(path), _cached_at(path)
+            return _with_primary_position(pd.read_parquet(path)), _cached_at(path)
         raise
 
     os.makedirs(CACHE_DIR, exist_ok=True)
     logs.to_parquet(path, index=False)
-    return logs, now
+    return _with_primary_position(logs), now
 
 
 def parse_opponent(matchup):

@@ -130,13 +130,22 @@ def get_team_names(league_id_int):
 
     # Örnek takım listeleri
     if st.session_state.league_id_submitted:
-        team_list = weekly_analysis.get_teams_in_league(league_id_int)
+        team_list, opponents = weekly_analysis.get_teams_in_league(league_id_int)
+
+        def default_opponent():
+            # Rakip kutusunu seçilen takımın bu haftaki rakibine getir (sonra değiştirilebilir)
+            opponent = opponents.get(st.session_state.team_name_selector)
+            if opponent in team_list:
+                st.session_state.opponent_team_selector = opponent
 
         st.session_state.team_name = st.selectbox(
             "Select your Team:",
             team_list,
-            key="team_name_selector"  # Benzersiz key
+            key="team_name_selector",  # Benzersiz key
+            on_change=default_opponent
         )
+        if st.session_state.get("opponent_team_selector") not in team_list:
+            default_opponent()
         st.session_state.opponent_team_name = st.selectbox(
             "Select Opponent Team:",
             team_list,

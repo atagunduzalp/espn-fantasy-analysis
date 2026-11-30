@@ -127,3 +127,44 @@ def test_baseline_uses_projection_alone_before_first_game():
     player = FakePlayer({f"{get_season()}_projected": {"avg": {"PTS": 15.0}}})
 
     assert blended_baseline(player)["PTS"] == 15.0
+
+
+def test_adjusted_minutes_are_capped_and_stats_scale_down():
+    from projections import apply_adjustment
+
+    projection = {"MIN": 33.0, "PTS": 20.0, "FGM": 8.0, "FGA": 16.0}
+
+    adjusted = apply_adjustment(projection, {"MIN": 1.3, "PTS": 1.3, "FGM": 1.3, "FGA": 1.3})
+
+    assert abs(adjusted["MIN"] - 40.0) < 1e-9
+    assert abs(adjusted["PTS"] - 20.0 * 40 / 33) < 1e-9
+    assert abs(adjusted["%FG"] - 0.5) < 1e-9
+
+
+def test_opponent_effect_table_formats_base_after_and_percent():
+    from predict_tonight import opponent_effect_table
+
+    row = {"PLAYER": "Mo Bamba", "OPPONENT": "SAS", "OPPF_FGM": 1.04, "OPPF_FGA": 1.07}
+    for cat in ["PTS", "REB", "AST", "STL", "BLK", "TO", "3PM"]:
+        row[f"BASE_{cat}"], row[f"OPPF_{cat}"] = 10.0, 1.0
+    row["OPPF_REB"] = 0.94
+
+    table = opponent_effect_table(pd.DataFrame([row]))
+
+    assert table.loc[0, "REB"] == "10.0->9.4 -6%"
+    assert table.loc[0, "PTS"] == "10.0->10.0 +0%"
+    assert table.loc[0, "FG%"] == "-2.8%"
+
+
+def test_matchup_score_averages_changes_and_penalizes_turnovers():
+    from league_highlights import add_matchup_score
+
+    row = {"%FG": 0.5, "BASE_FGM": 5.0, "BASE_FGA": 10.0}
+    for cat in ["PTS", "REB", "AST", "STL", "BLK", "3PM", "TO"]:
+        row[cat], row[f"BASE_{cat}"] = 10.0, 10.0
+    row["PTS"] = 12.0   # +20%
+    row["TO"] = 12.0    # +20% turnovers -> -20%
+
+    score = add_matchup_score(pd.DataFrame([row]))["MATCHUP"].iloc[0]
+
+    assert abs(score - 0.0) < 1e-9

@@ -1,9 +1,19 @@
 import os
 
 import pandas as pd
+import pytest
 
+import waiver_analysis
 from config import get_season
 from waiver_analysis import get_player_snapshot, recommend_players
+
+REFERENCE = {cat: {"mean": 1.0, "std": 1.0} for cat in ["PTS", "REB", "TO"]}
+
+
+@pytest.fixture(autouse=True)
+def fake_free_agent_pool(monkeypatch):
+    """free_agent_pool calls ESPN directly; read from FakeLeague.free_agents instead."""
+    monkeypatch.setattr(waiver_analysis, "free_agent_pool", lambda league, size: league.free_agents(size))
 
 
 class FakePlayer:
@@ -64,7 +74,7 @@ def test_recommend_players_skips_players_without_last_15():
         FakePlayer("Beta", "PG", "BOS", {f"{season}_projected": {"avg": {"PTS": 40.0, "REB": 4.0, "TO": 4.0}}}),
     ])
 
-    recs = recommend_players(league, ["PTS", "REB", "TO"])
+    recs = recommend_players(league, ["PTS", "REB", "TO"], REFERENCE)
 
     assert isinstance(recs, pd.DataFrame)
     assert list(recs["Name"]) == ["Alpha"]
@@ -78,7 +88,7 @@ def test_recommend_players_returns_full_sorted_list_for_pagination():
         for i in range(1, 36)
     ])
 
-    recs = recommend_players(league, ["PTS"])
+    recs = recommend_players(league, ["PTS"], REFERENCE)
 
     assert len(recs) == 35
     assert recs.iloc[0]["Name"] == "P35"

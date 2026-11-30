@@ -4,6 +4,7 @@ import seaborn as sns
 import matplotlib.pyplot as plt
 from espn_api.basketball import League
 from config import get_season
+from weekly_analysis import shared_league_id_input
 
 # ---- LEAGUE INFO ----
 # LEAGUE_ID = st.text_input("League ID", placeholder="ex: 123456789")
@@ -26,13 +27,13 @@ def heatmap_page():
     # st.title("Heatmap Standing Analysis Page")
 
     # --- Girdiler ---
-    LEAGUE_ID = st.text_input("League ID", placeholder="ex: 123456789")
+    league_id = shared_league_id_input()
 
-    if not (LEAGUE_ID):
+    if not league_id:
         st.info("Lütfen yukarıdaki bilgileri doldurun.")
         return
     try:
-        league = League(league_id=int(LEAGUE_ID), year=get_season(), debug=False)
+        league = League(league_id=league_id, year=get_season(), debug=False)
         st.success(f"Lig başarıyla yüklendi: {league.settings.name}")
     except Exception as e:
         st.error(f"Lig bilgisi alınamadı: {e}")

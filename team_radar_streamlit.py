@@ -5,44 +5,39 @@ from math import pi
 import matplotlib.pyplot as plt
 from espn_api.basketball import League
 from config import get_season
+from weekly_analysis import current_opponents, default_index, shared_league_id_input
 
 def team_radar_page():
     st.markdown('<div class="page-title">🕸️ Team Radar</div>', unsafe_allow_html=True)
     # st.title("🕸️ Team Matchup Radar")
 
     # --- Girdiler ---
-    LEAGUE_ID = st.text_input("League ID", placeholder="ex: 123456789")
+    league_id = shared_league_id_input()
 
-    if not (LEAGUE_ID):
+    if not league_id:
         st.info("Lütfen yukarıdaki bilgileri doldurun.")
         return
 
     try:
-        league = League(league_id=int(LEAGUE_ID), year=get_season(), debug=False)
+        league = League(league_id=league_id, year=get_season(), debug=False)
         st.success(f"Lig başarıyla yüklendi: {league.settings.name}")
     except Exception as e:
         st.error(f"Lig bilgisi alınamadı: {e}")
         return
 
-    # --- Takım seçimi ---
+    # --- Takım seçimi (Weekly Analysis'te seçilen takım varsayılan) ---
     teams = [t.team_name for t in league.teams]
-    my_team_name = st.selectbox("Takımını Seç", teams)
+    my_team_name = st.selectbox("Takımını Seç", teams,
+                                index=default_index(teams, st.session_state.get("team_name")))
     my_team = next(t for t in league.teams if t.team_name == my_team_name)
 
-    # --- Hafta seçimi ---
-    scoreboard = league.scoreboard()
-    week_labels = [f"Week {i+1}" for i in range(len(scoreboard))]
-    selected_week_idx = st.selectbox("Hafta Seç", range(len(scoreboard)), format_func=lambda i: week_labels[i])
-
-    matchup = league.scoreboard()[selected_week_idx]
-    opp_team = matchup.away_team if matchup.home_team.team_id == my_team.team_id else matchup.home_team
-
-    opp_names = [t.team_name for t in league.teams]
-    opp_team_name = st.selectbox("Rakip Takım Seç", opp_names, index=opp_names.index(opp_team.team_name))
+    # --- Rakip: bu haftaki eşleşmedeki rakip varsayılan ---
+    opp_team_name = st.selectbox("Rakip Takım Seç", teams,
+                                 index=default_index(teams, current_opponents(league).get(my_team_name)))
     opp_team = next(t for t in league.teams if t.team_name == opp_team_name)
 
     # --- Profil fonksiyonu ---
-    def get_team_profile(team, stat_key='2026_last_15'):
+    def get_team_profile(team, stat_key=f"{get_season()}_last_15"):
         data = []
         for p in team.roster:
             stats = p.stats.get(stat_key, {}) or {}

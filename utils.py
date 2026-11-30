@@ -1,3 +1,17 @@
+import re
+import unicodedata
+
+
+def normalize_name(name):
+    """'Nikola Jokić' / 'Nikola Jokic' -> 'nikola jokic'; drops punctuation and Jr./II-style suffixes.
+
+    Used to match ESPN player names with NBA stats names.
+    """
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode()
+    words = re.sub(r"[^a-z ]", "", ascii_name.lower()).split()
+    return " ".join(w for w in words if w not in {"jr", "sr", "ii", "iii", "iv"})
+
+
 def percentage_calculation(stats):
     """
     Calculates percentage stats (%FG, %FT, %3PM) based on counting stats.
