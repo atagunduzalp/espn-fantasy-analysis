@@ -10,7 +10,7 @@ import pandas as pd
 from espn_api.basketball import League
 
 from config import get_season
-from opponent_factors import US_EASTERN, compute_projection_factors, load_game_logs, nba_day
+from opponent_factors import US_EASTERN, compute_projection_factors, nba_day, try_load_game_logs
 from projections import game_date_us, nba_team, project_roster, team_totals
 from teammate_injuries import injury_adjustments, out_players_by_team
 
@@ -51,23 +51,30 @@ def tonight_opponents(players, date):
     return opponents
 
 
-def tonight_context(league):
+def tonight_context(league, nba_logs=None):
     """Everything needed to project tonight's games: NBA logs, opponent factors and
     teammate-injury adjustments (OUT players across every fantasy roster plus the top
     free agents, i.e. injured starters nobody rostered). Also tonight's NBA matchups
-    and the DAY_TO_DAY players per team, who are not in the adjustments."""
-    logs, fetched_at = load_game_logs()
+    and the DAY_TO_DAY players per team, who are not in the adjustments.
+
+    nba_logs: optional (logs, fetched_at) already loaded; loaded here when None.
+    Without NBA data (logs None) projections are ESPN averages only: no opponent
+    factors or teammate-injury adjustments.
+    """
+    logs, fetched_at = nba_logs or try_load_game_logs()
     rostered = [p for t in league.teams for p in t.roster]
     scanned = rostered + league.free_agents(size=FREE_AGENT_SCAN)
     out_by_team = out_players_by_team(scanned, nba_team)
     adjustments = {}
-    for nba_abbr, names in out_by_team.items():
-        adjustments.update(injury_adjustments(logs, nba_abbr, names))
+    if logs is not None:
+        for nba_abbr, names in out_by_team.items():
+            adjustments.update(injury_adjustments(logs, nba_abbr, names))
     tonight = nba_day(datetime.datetime.now(US_EASTERN))
     return {
         "logs": logs,
         "fetched_at": fetched_at,
-        "factors": compute_projection_factors(logs),
+        # get_factor returns 1.0 (no effect) for anything missing from an empty table
+        "factors": compute_projection_factors(logs) if logs is not None else pd.DataFrame(),
         "out_by_team": out_by_team,
         "day_to_day_by_team": out_players_by_team(scanned, nba_team, status="DAY_TO_DAY"),
         "adjustments": adjustments,
@@ -86,6 +93,8 @@ def project_tonight(roster, ctx):
 
 
 def data_header(ctx):
+    if ctx["logs"] is None:
+        return "NBA data unavailable: ESPN averages only, no opponent or teammate-injury effects"
     return (f"NBA data as of {ctx['fetched_at']:%Y-%m-%d %H:%M} ET, "
             f"games through {ctx['logs']['GAME_DATE'].max()}")
 

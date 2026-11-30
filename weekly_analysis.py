@@ -7,9 +7,9 @@ import datetime
 import streamlit as st
 import pytz
 from config import get_season
-from waiver_analysis import (REFERENCE_MIN_MINUTES, category_reference, get_player_snapshot,
-                             recommend_players, recommend_tonight)
-from opponent_factors import US_EASTERN, load_game_logs, nba_day
+from waiver_analysis import (REFERENCE_MIN_MINUTES, category_reference, espn_category_reference,
+                             get_player_snapshot, recommend_players, recommend_tonight)
+from opponent_factors import US_EASTERN, nba_day, try_load_game_logs
 from predict_tonight import data_header, tonight_context
 from utils import percentage_calculation
 
@@ -106,17 +106,31 @@ def get_league_info(league_id):
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_tonight_context(league_id, nba_date):
-    """predict_tonight.tonight_context, cached per league and NBA day for an hour
-    (it scans every roster and loads the NBA game logs)."""
-    return tonight_context(get_league_info(league_id))
+def get_nba_logs(nba_date):
+    """(game logs, fetched_at), or (None, None) when NBA stats is unreachable; cached for an
+    hour so a blocked host waits on the NBA request once, not on every rerun."""
+    return try_load_game_logs()
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
-def get_category_reference(nba_date):
-    """waiver_analysis.category_reference from the NBA game logs, cached per NBA day."""
-    logs, _ = load_game_logs()
-    return category_reference(logs)
+def get_tonight_context(league_id, nba_date):
+    """predict_tonight.tonight_context, cached per league and NBA day for an hour
+    (it scans every roster)."""
+    return tonight_context(get_league_info(league_id), nba_logs=get_nba_logs(nba_date))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def get_category_reference(league_id, nba_date):
+    """(z-score reference, source label): from NBA rotation players, or from ESPN last-15
+    averages of every roster plus top free agents when NBA stats is unreachable."""
+    logs, _ = get_nba_logs(nba_date)
+    if logs is not None:
+        return category_reference(logs), f"NBA players averaging {REFERENCE_MIN_MINUTES}+ minutes"
+    league = get_league_info(league_id)
+    players = [p for team in league.teams for p in team.roster] + league.free_agents(size=100)
+    return (espn_category_reference(players),
+            f"ESPN last-15 averages of rostered players and top free agents ({REFERENCE_MIN_MINUTES}+ minutes; "
+            "NBA data unavailable)")
 
 
 def get_teams_stats(team_name, date, league, stats_type):
@@ -303,10 +317,13 @@ def color_table(df_1, df_2):
 
                     # Fetch recommendations (full sorted list; paginated below)
                     today_nba = nba_day(datetime.datetime.now(US_EASTERN))
-                    reference = get_category_reference(today_nba)
+                    reference, reference_source = get_category_reference(st.session_state['league_id'], today_nba)
                     if mode == "Tonight":
                         ctx = get_tonight_context(st.session_state['league_id'], today_nba)
                         recs = recommend_tonight(league, close_cats, ctx, reference, primary=primary)
+                        if ctx["logs"] is None:
+                            st.warning("NBA stats is unreachable, so this list uses ESPN averages only: "
+                                       "no opponent or teammate-injury effects and no median / range.")
                         st.caption(f"Free agents with a game on {ctx['tonight']} ({data_header(ctx)}). "
                                    "Category = tonight's projection (opponent + OUT teammates); "
                                    "med / range = median and middle half of his games this season. "
@@ -314,7 +331,7 @@ def color_table(df_1, df_2):
                                    "Unsure teammates (DAY_TO_DAY) are not in the projection.")
                     else:
                         recs = recommend_players(league, close_cats, reference, primary=primary)
-                    st.caption(f"Score = sum of z-scores vs NBA players averaging {REFERENCE_MIN_MINUTES}+ minutes: "
+                    st.caption(f"Score = sum of z-scores vs {reference_source}: "
                                "standing out in a scarce category (e.g. BLK) counts more. "
                                "FG% / FT% are weighted by attempts; non-primary categories count half.")
 

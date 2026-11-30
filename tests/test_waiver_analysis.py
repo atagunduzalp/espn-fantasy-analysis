@@ -1,7 +1,8 @@
 import pandas as pd
 import pytest
 
-from waiver_analysis import add_score, category_reference
+from config import get_season
+from waiver_analysis import add_score, category_reference, espn_category_reference
 
 REFERENCE = {
     "BLK": {"mean": 0.5, "std": 0.4},
@@ -40,5 +41,21 @@ def test_reference_uses_rotation_players_only():
         logs[col] = 1
 
     reference = category_reference(logs)
+    assert reference["BLK"]["mean"] == pytest.approx(1.0)
+    assert reference["%FG"]["league"] == pytest.approx(0.45)
+
+
+class FakePlayer:
+    def __init__(self, last_15):
+        self.stats = {f"{get_season()}_last_15": {"avg": last_15}}
+
+
+def test_espn_reference_uses_players_with_enough_minutes():
+    players = [
+        FakePlayer({"MIN": 30, "BLK": 2.0, "FGM": 5, "FGA": 10}),
+        FakePlayer({"MIN": 20, "BLK": 0.0, "FGM": 4, "FGA": 10}),
+        FakePlayer({"MIN": 5, "BLK": 9.0, "FGM": 0, "FGA": 1}),  # bench, excluded
+    ]
+    reference = espn_category_reference(players)
     assert reference["BLK"]["mean"] == pytest.approx(1.0)
     assert reference["%FG"]["league"] == pytest.approx(0.45)

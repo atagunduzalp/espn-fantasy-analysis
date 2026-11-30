@@ -54,26 +54,38 @@ def get_player_snapshot(player):
     return snapshot
 
 
-def category_reference(logs):
-    """Per-game averages of this season's rotation players, the yardstick for z-scores.
+def _reference_from_averages(averages):
+    """{cat: {"mean", "std"}} over per-player per-game averages (one row per player).
 
-    Returns {cat: {"mean", "std"}} for counting categories. Percentage categories are
-    measured as impact = (player % - league %) x attempts per game, so a 70% shooter on
-    2 shots barely counts; their entry also holds the league percentage ("league").
+    Percentage categories are measured as impact = (player % - league %) x attempts per
+    game, so a 70% shooter on 2 shots barely counts; their entry also holds the league
+    percentage ("league").
     """
+    reference = {cat: {"mean": averages[cat].mean(), "std": averages[cat].std()}
+                 for cat in NBA_TO_ESPN.values()}
+    for cat, (made, attempted) in PERCENT_CATEGORIES.items():
+        league_pct = averages[made].sum() / averages[attempted].sum()
+        impact = (averages[made] / averages[attempted] - league_pct).fillna(0) * averages[attempted]
+        reference[cat] = {"mean": impact.mean(), "std": impact.std(), "league": league_pct}
+    return reference
+
+
+def category_reference(logs):
+    """Z-score yardstick from this season's NBA rotation players (see _reference_from_averages)."""
     played = logs[logs["MIN"] > 0].rename(columns=NBA_TO_ESPN)
     averages = played.groupby("PLAYER_ID").agg(
         GP=("MIN", "size"), MIN=("MIN", "mean"),
         **{cat: (cat, "mean") for cat in NBA_TO_ESPN.values()})
     rotation = averages[(averages["GP"] >= REFERENCE_MIN_GAMES) & (averages["MIN"] >= REFERENCE_MIN_MINUTES)]
+    return _reference_from_averages(rotation)
 
-    reference = {cat: {"mean": rotation[cat].mean(), "std": rotation[cat].std()}
-                 for cat in NBA_TO_ESPN.values()}
-    for cat, (made, attempted) in PERCENT_CATEGORIES.items():
-        league_pct = rotation[made].sum() / rotation[attempted].sum()
-        impact = (rotation[made] / rotation[attempted] - league_pct).fillna(0) * rotation[attempted]
-        reference[cat] = {"mean": impact.mean(), "std": impact.std(), "league": league_pct}
-    return reference
+
+def espn_category_reference(players):
+    """Z-score yardstick from ESPN last-15 averages, for when NBA stats is unreachable:
+    the given players (e.g. every roster plus top free agents) averaging enough minutes."""
+    snapshots = pd.DataFrame([get_player_snapshot(player) for player in players])
+    snapshots = snapshots.reindex(columns=["MIN"] + list(NBA_TO_ESPN.values())).fillna(0)
+    return _reference_from_averages(snapshots[snapshots["MIN"] >= REFERENCE_MIN_MINUTES])
 
 
 def category_z(df, cat, reference):
@@ -185,7 +197,8 @@ def recommend_tonight(league, close_categories, ctx, reference, pool_size=100, p
     Players on waivers are left out (they cannot be added for tonight). Free agents have
     no ESPN schedule, so each gets tonight's game from ctx['opponents'].
     Adds the median / middle-half range of his games and DAY_TO_DAY teammates, which
-    the projection does not account for.
+    the projection does not account for. Without NBA data (ctx['logs'] None) the list
+    is ESPN-only: projection from ESPN averages, no median / range columns.
     """
     if not close_categories:
         return pd.DataFrame()
@@ -203,7 +216,8 @@ def recommend_tonight(league, close_categories, ctx, reference, pool_size=100, p
         return df
 
     teams = {player.name: nba_team(player.proTeam) for player in pool}
-    summary = game_log_summary(ctx["logs"], close_categories, {normalize_name(name) for name in teams})
+    summary = (game_log_summary(ctx["logs"], close_categories, {normalize_name(name) for name in teams})
+               if ctx["logs"] is not None else {})
     df = df.assign(Team=df["PLAYER"].map(teams))
     df = df.join(pd.DataFrame([summary.get(normalize_name(name), {}) for name in df["PLAYER"]], index=df.index))
     df["Unsure teammates"] = [

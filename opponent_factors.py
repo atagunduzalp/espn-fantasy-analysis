@@ -115,6 +115,15 @@ def load_game_logs(season=None):
     return _with_primary_position(logs), now
 
 
+def try_load_game_logs(season=None):
+    """load_game_logs, or (None, None) when NBA stats is unreachable and nothing is cached
+    (e.g. on a cloud host that stats.nba.com blocks)."""
+    try:
+        return load_game_logs(season)
+    except Exception:
+        return None, None
+
+
 def parse_opponent(matchup):
     """'DET vs. BOS' or 'DET @ BOS' -> 'BOS'."""
     return matchup.split()[-1]
